@@ -47,6 +47,15 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.get("/api/movimientos").status_code, 200)
         self.assertEqual(self.post("/api/auth/setup", {"username": "otro", "password": "other-password"}).status_code, 409)
 
+    def test_ingreso_sin_capacidad_responde_con_posiciones_disponibles(self):
+        self.setup_admin()
+        self.assertEqual(self.post("/api/movimientos", self.movimiento(cantidad=5)).status_code, 201)
+        response = self.post("/api/movimientos", self.movimiento(lote="L-2", cantidad=1))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("1A", response.json["error"])
+        self.assertIn("1B", response.json["error"])
+        self.assertEqual(len(self.client.get("/api/movimientos").json), 1)
+
     def test_peticiones_sin_encabezado_csrf_son_rechazadas(self):
         response = self.client.post("/api/auth/setup", json={"username": "admin", "password": "admin-password"})
         self.assertEqual(response.status_code, 403)

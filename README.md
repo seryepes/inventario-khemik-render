@@ -50,7 +50,9 @@ auditoria (quién hizo qué y cuándo)          ajustes (clave/valor)
 
 Reglas que aplica el sistema:
 
-- Cada posición admite cualquier cantidad de unidades y puede contener varios productos, presentaciones y lotes. La disponibilidad de stock sigue validándose al registrar salidas y traslados.
+- Cada posición de estantería admite hasta 5 canecas de 125 kg **o** 4 de 200 kg de hidróxido de aluminio y magnesio como producto terminado, sin mezclar esas presentaciones. Se suman ambos hidróxidos y todos sus lotes; los demás productos y presentaciones no consumen esa capacidad. «Aluminio», «Magnesio» y sus nombres completos se reconocen como hidróxidos.
+- Las posiciones de piso y «SIN UBICAR» no tienen ese límite. Si una operación supera la capacidad o mezcla presentaciones, se rechaza y se sugieren hasta ocho posiciones de estantería compatibles y las posiciones de piso disponibles; no se sugieren posiciones marcadas como peligrosas. Se comprueba también al editar o eliminar movimientos, trasladar e importar. Las sugerencias reflejan el stock al momento de la consulta y no reservan espacio.
+- Una restauración conserva el historial del respaldo, incluso si contiene posiciones que ya exceden estos límites. Es posible reducir esas existencias, pero no aumentarlas mientras incumplan la capacidad.
 - Las tarjetas de hidróxidos, vacunas y productos terminados muestran existencias actuales, independientemente de los filtros del historial. Los hidróxidos reconocen los nombres «Aluminio» y «Magnesio» o sus nombres completos; vacunas reconoce «Vacuna» y «Vacunas». El total de cada hidróxido incluye todas las presentaciones, aunque no se muestra el desglose «Otra».
 - El administrador puede editar nombre y categoría de los productos. Al borrar un producto se desactiva para nuevos movimientos, conservando el historial y permitiendo reactivarlo.
 - Ningún lote puede quedar con saldo negativo, ni al registrar una salida ni al editar o eliminar un movimiento.
