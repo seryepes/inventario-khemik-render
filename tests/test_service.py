@@ -78,20 +78,81 @@ class InventarioServiceTests(unittest.TestCase):
         categorias = {producto["categoria"] for producto in productos}
         self.assertTrue({"producto_rechazado", "otros"} <= categorias)
 
-    def test_ubicacion_permite_varios_productos_y_mas_de_dos_unidades(self):
+    def test_ubicacion_comparte_capacidad_entre_hidroxidos_y_no_cuenta_otros(self):
         posicion = "1A"
-        self.guardar(posicion=posicion, cantidad=6)
-        self.guardar(posicion=posicion, producto="Magnesio", lote="M-1", cantidad=7)
+        self.guardar(posicion=posicion, cantidad=3)
+        self.guardar(posicion=posicion, producto="Magnesio", lote="M-1", cantidad=2)
         self.guardar(posicion=posicion, producto="Otro", presentacion="Otra", lote="O-1", cantidad=8)
 
         stock = [item for item in self.service.stock() if item["posicion"] == posicion]
         self.assertEqual({item["producto"] for item in stock}, {"Aluminio", "Magnesio", "Otro"})
-        self.assertEqual(sum(item["cantidad"] for item in stock), 21)
+        self.assertEqual(sum(item["cantidad"] for item in stock), 13)
+        with self.assertRaisesRegex(ValueError, "1A.*[Cc]apacidad|[Cc]apacidad.*1A"):
+            self.guardar(posicion=posicion, lote="L-2", cantidad=1)
+
+    def test_limites_y_sugerencias_excluyen_posiciones_ocupadas_o_peligrosas(self):
+        self.guardar(posicion="1A", presentacion="200 kg", cantidad=4)
+        self.guardar(posicion="1B", presentacion="125 kg", cantidad=1)
+        self.service.actualizar_peligro_posicion("1C", True, "Peligro", None)
+        with self.assertRaises(ValueError) as error:
+            self.guardar(posicion="1A", presentacion="200 kg", lote="L-2", cantidad=1)
+        mensaje = str(error.exception)
+        self.assertIn("1A", mensaje)
+        self.assertIn("1D", mensaje)
+        self.assertIn("PISO PLANTA1", mensaje)
+        self.assertNotIn("1B", mensaje)
+        self.assertNotIn("1C", mensaje)
+
+    def test_no_se_mezclan_presentaciones_y_el_espacio_se_libera_con_salida(self):
+        self.guardar(cantidad=1)
+        with self.assertRaisesRegex(ValueError, "125 kg"):
+            self.guardar(presentacion="200 kg", lote="M-1", producto="Magnesio", cantidad=1)
+        self.guardar(mvto="Salida", cantidad=1)
+        self.guardar(presentacion="200 kg", lote="M-1", producto="Magnesio", cantidad=4)
+        with self.assertRaises(ValueError):
+            self.guardar(presentacion="200 kg", lote="M-2", cantidad=1)
+
+    def test_traslado_importacion_y_eliminacion_validan_capacidad(self):
+        self.guardar(posicion="1A", cantidad=5)
+        self.guardar(posicion="1B", lote="L-2", cantidad=1)
+        with self.assertRaises(ValueError):
+            self.service.guardar_traslado(self.movimiento(posicion="1B", posicionDestino="1A", lote="L-2", cantidad=1), None)
+        resultado = self.service.importar([self.movimiento(posicion="1A", lote="L-3", cantidad=1)], None)
+        self.assertEqual(resultado["rechazados"], 1)
+        salida = self.guardar(mvto="Salida", cantidad=1)
+        self.guardar(producto="Magnesio", lote="M-1", cantidad=1)
+        with self.assertRaises(ValueError):
+            self.service.eliminar(salida["id"], None)
+        self.assertEqual(sum(item["cantidad"] for item in self.service.stock() if item["posicion"] == "1A"), 5)
+
+    def test_nombres_completos_y_categoria_de_producto_terminado(self):
+        self.service.crear_producto("Hidróxido de aluminio", "producto_terminado", None)
+        self.service.crear_producto("Hidróxido de magnesio", "materia_prima", None)
+        self.guardar(producto="Hidróxido de aluminio", cantidad=5)
+        self.guardar(producto="Hidróxido de magnesio", lote="MP", cantidad=10)
+        with self.assertRaises(ValueError):
+            self.guardar(producto="Magnesio", lote="M-1", cantidad=1)
+
+    def test_datos_restaurados_sobrecargados_pueden_reducirse_pero_no_empeorar(self):
+        self.service.restaurar([self.movimiento(cantidad=7)], None)
+        registro = self.service.listar()[0]
+        with self.assertRaises(ValueError):
+            self.guardar(lote="L-2", cantidad=1)
+        editado = self.service.guardar_movimiento({**registro, "cantidad": 6}, None)
+        self.assertEqual(editado["cantidad"], 6)
+
+    def test_sugerencias_para_cantidad_superior_al_limite_solo_incluyen_piso(self):
+        with self.assertRaises(ValueError) as error:
+            self.guardar(cantidad=6)
+        mensaje = str(error.exception)
+        self.assertIn("PISO PLANTA1", mensaje)
+        self.assertNotIn("1B", mensaje)
 
     def test_posicion_de_piso_no_tiene_limite_total_de_unidades(self):
         self.guardar(posicion="PISO PLANTA1", cantidad=10001)
+        self.guardar(posicion="PISO PLANTA1", presentacion="200 kg", lote="L-2", cantidad=1)
         stock = [item for item in self.service.stock() if item["posicion"] == "PISO PLANTA1"]
-        self.assertEqual(sum(item["cantidad"] for item in stock), 10001)
+        self.assertEqual(sum(item["cantidad"] for item in stock), 10002)
 
     def test_traslado_permite_destino_con_otro_producto(self):
         self.guardar(posicion="1A")
@@ -158,10 +219,20 @@ class InventarioServiceTests(unittest.TestCase):
         finally:
             legacy_factory.kw["bind"].dispose()
 
-    def test_editar_ingreso_puede_superar_el_antiguo_limite_de_unidades(self):
+    def test_editar_ingreso_no_puede_superar_el_limite(self):
         creado = self.guardar(cantidad=5)
-        editado = self.service.guardar_movimiento({**self.movimiento(cantidad=6), "id": creado["id"]}, None)
-        self.assertEqual(editado["cantidad"], 6)
+        with self.assertRaises(ValueError):
+            self.service.guardar_movimiento({**self.movimiento(cantidad=6), "id": creado["id"]}, None)
+        editado = self.service.guardar_movimiento({**self.movimiento(cantidad=4), "id": creado["id"]}, None)
+        self.assertEqual(editado["cantidad"], 4)
+
+    def test_editar_salida_no_puede_devolver_stock_a_una_posicion_llena(self):
+        self.guardar(cantidad=5)
+        salida = self.guardar(mvto="Salida", cantidad=2)
+        self.guardar(producto="Magnesio", lote="M-1", cantidad=2)
+        with self.assertRaises(ValueError):
+            self.service.guardar_movimiento({**salida, "cantidad": 1}, None)
+        self.assertEqual(sum(item["cantidad"] for item in self.service.stock()), 5)
 
     def test_salida_sin_stock_es_rechazada(self):
         self.guardar(cantidad=2)

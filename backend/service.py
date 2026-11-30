@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import unicodedata
 import uuid
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
@@ -16,6 +17,8 @@ from .repository import InventarioRepository
 
 MAX_REGISTROS_POR_CARGA = 5000
 _CODIGO_GRILLA = re.compile(r"^(\d{1,3})([A-Z]{1,2})$")
+_CAPACIDAD_CANECAS = {"125 kg": 5, "200 kg": 4}
+_HIDROXIDOS = {"aluminio", "magnesio", "hidroxido de aluminio", "hidroxido de magnesio"}
 
 Clave = tuple  # (ubicacion_id, producto_id, presentacion_id, lote)
 
@@ -146,11 +149,68 @@ class InventarioService(ServicioBase):
         if presentacion is None or not presentacion.activo:
             raise ValueError(f"La presentación '{mov.presentacion}' no está registrada en el catálogo.")
         ubicacion = self._resolver_ubicacion(
-            repo, mov.posicion, bloquear=bloquear and mov.mvto == "Ingreso", crear_faltantes=crear_faltantes,
+            repo, mov.posicion, crear_faltantes=crear_faltantes,
         )
         return producto, presentacion, ubicacion
 
     # --- Reglas de negocio -------------------------------------------------
+
+    @staticmethod
+    def _bloquear_posiciones(repo: InventarioRepository, posiciones: set[str]) -> None:
+        for codigo in sorted(posiciones - {SIN_UBICAR}):
+            repo.ubicacion_por_codigo(codigo, bloquear=True)
+
+    @staticmethod
+    def _ocupacion_canecas(repo: InventarioRepository) -> dict[str, dict[str, int]]:
+        ocupacion: dict[str, dict[str, int]] = {}
+        for posicion, producto, categoria, presentacion, _lote, saldo in repo.stock():
+            nombre = "".join(
+                c for c in unicodedata.normalize("NFKD", producto.casefold())
+                if not unicodedata.combining(c)
+            )
+            nombre = " ".join(nombre.split())
+            if (posicion and categoria == "producto_terminado" and nombre in _HIDROXIDOS
+                    and presentacion in _CAPACIDAD_CANECAS):
+                cantidades = ocupacion.setdefault(posicion, {})
+                cantidades[presentacion] = cantidades.get(presentacion, 0) + int(saldo)
+        return ocupacion
+
+    @staticmethod
+    def _verificar_capacidad(
+        repo: InventarioRepository, antes: dict[str, dict[str, int]],
+        posiciones: set[str], cantidad_sugerida: Optional[int] = None,
+    ) -> None:
+        despues = InventarioService._ocupacion_canecas(repo)
+        for posicion in sorted(posiciones - {SIN_UBICAR, *POSICIONES_PISO}):
+            anterior = antes.get(posicion, {})
+            actual = despues.get(posicion, {})
+            for presentacion, limite in _CAPACIDAD_CANECAS.items():
+                aumento = actual.get(presentacion, 0) - anterior.get(presentacion, 0)
+                otras = [nombre for nombre in _CAPACIDAD_CANECAS if nombre != presentacion and actual.get(nombre, 0)]
+                if aumento <= 0 or (actual.get(presentacion, 0) <= limite and not otras):
+                    continue
+                cantidad = cantidad_sugerida if cantidad_sugerida is not None else aumento
+                sugerencias = []
+                pisos = []
+                for ubicacion in repo.listar_ubicaciones():
+                    if ubicacion.codigo in posiciones or ubicacion.peligrosa:
+                        continue
+                    if ubicacion.codigo in POSICIONES_PISO:
+                        pisos.append(ubicacion.codigo)
+                        continue
+                    existente = despues.get(ubicacion.codigo, {})
+                    if (cantidad <= limite - existente.get(presentacion, 0)
+                            and not any(existente.get(nombre, 0) for nombre in _CAPACIDAD_CANECAS if nombre != presentacion)):
+                        sugerencias.append(ubicacion.codigo)
+                disponibles = sugerencias[:8] + pisos
+                detalle = f" Ya contiene canecas de {', '.join(otras)}; no se pueden mezclar presentaciones." if otras else ""
+                alternativas = ", ".join(disponibles) if disponibles else "ninguna"
+                etiqueta = "Posiciones disponibles (hasta 8 posiciones de estantería y pisos)"
+                raise ValueError(
+                    f"La posición {posicion} no admite la operación: capacidad máxima de "
+                    f"{limite} canecas de {presentacion}.{detalle} "
+                    f"{etiqueta} para {cantidad} caneca(s): {alternativas}."
+                )
 
     @staticmethod
     def _validar_basico(mov: Movimiento) -> None:
@@ -208,6 +268,11 @@ class InventarioService(ServicioBase):
             repo, mov, crear_presentacion_manual=crear_presentacion_manual,
         )
         self._validar_reglas(repo, mov, producto, presentacion)
+        posiciones = {mov.posicion}
+        if fila is not None:
+            posiciones.add(fila.ubicacion.codigo if fila.ubicacion else SIN_UBICAR)
+        self._bloquear_posiciones(repo, posiciones)
+        ocupacion_antes = self._ocupacion_canecas(repo)
         nuevo_movimiento = fila is None
         saldo_sin_lote_antes = (
             repo.saldo_producto_lote(producto.id, mov.lote)
@@ -245,6 +310,9 @@ class InventarioService(ServicioBase):
                 self._asegurar_estado_lote(repo, producto, mov.lote)
         claves[self._clave(fila)] = ubicacion.codigo if ubicacion else SIN_UBICAR
         self._verificar_saldos(repo, claves)
+        self._verificar_capacidad(
+            repo, ocupacion_antes, posiciones, mov.cantidad if mov.mvto == "Ingreso" else None,
+        )
         return fila
 
     # --- Casos de uso ------------------------------------------------------
@@ -280,7 +348,10 @@ class InventarioService(ServicioBase):
             producto, presentacion, origen = self._resolver(
                 repo, mov, crear_presentacion_manual=bool(data.get("crearPresentacionManual")),
             )
-            destino = self._resolver_ubicacion(repo, mov.posicion_destino, bloquear=True)
+            destino = self._resolver_ubicacion(repo, mov.posicion_destino)
+            posiciones = {mov.posicion, mov.posicion_destino}
+            self._bloquear_posiciones(repo, posiciones)
+            ocupacion_antes = self._ocupacion_canecas(repo)
             disponible = repo.saldo_lote(origen.id, producto.id, presentacion.id, mov.lote)
             if mov.cantidad > disponible:
                 raise ValueError(f"Stock insuficiente para trasladar. Disponible en {origen.codigo}: {disponible}.")
@@ -290,6 +361,7 @@ class InventarioService(ServicioBase):
                 repo.agregar(self._nueva_fila(mov, tipo, producto, presentacion, ubicacion, usuario_id, traslado_id, observaciones))
                 for tipo, ubicacion in (("Salida", origen), ("Ingreso", destino))
             ]
+            self._verificar_capacidad(repo, ocupacion_antes, posiciones, mov.cantidad)
             self._asegurar_estado_lote(repo, producto, mov.lote)
             repo.registrar_auditoria(usuario_id, "traslado.crear", f"{traslado_id}: " + "; ".join(map(self._describir, filas)))
             return [self._a_dominio(fila).to_dict() for fila in filas]
@@ -301,10 +373,14 @@ class InventarioService(ServicioBase):
                 raise LookupError(f"El movimiento #{id_} no existe.")
             repo.producto_por_nombre(fila.producto.nombre, bloquear=True)
             filas = repo.movimientos_de_traslado(fila.traslado_id) if fila.traslado_id else [fila]
+            posiciones = {f.ubicacion.codigo if f.ubicacion else SIN_UBICAR for f in filas}
+            self._bloquear_posiciones(repo, posiciones)
+            ocupacion_antes = self._ocupacion_canecas(repo)
             claves = {self._clave(f): (f.ubicacion.codigo if f.ubicacion else SIN_UBICAR) for f in filas}
             descripcion = "; ".join(map(self._describir, filas))
             repo.eliminar_movimientos(filas)
             self._verificar_saldos(repo, claves)
+            self._verificar_capacidad(repo, ocupacion_antes, posiciones)
             repo.registrar_auditoria(usuario_id, "movimiento.eliminar", descripcion)
 
     def borrar_todo(self, usuario_id: Optional[int]) -> int:
