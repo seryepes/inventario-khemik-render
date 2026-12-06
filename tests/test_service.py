@@ -78,24 +78,26 @@ class InventarioServiceTests(unittest.TestCase):
         categorias = {producto["categoria"] for producto in productos}
         self.assertTrue({"producto_rechazado", "otros"} <= categorias)
 
-    def test_ubicacion_comparte_capacidad_entre_hidroxidos_y_no_cuenta_otros(self):
+    def test_ubicacion_no_comparte_capacidad_entre_hidroxidos_y_no_cuenta_otros(self):
         posicion = "1A"
         self.guardar(posicion=posicion, cantidad=3)
-        self.guardar(posicion=posicion, producto="Magnesio", lote="M-1", cantidad=2)
+        with self.assertRaisesRegex(ValueError, "no se pueden mezclar productos"):
+            self.guardar(posicion=posicion, producto="Magnesio", lote="M-1", cantidad=2)
         self.guardar(posicion=posicion, producto="Otro", presentacion="Otra", lote="O-1", cantidad=8)
+        self.guardar(posicion=posicion, lote="L-2", cantidad=2)
 
         stock = [item for item in self.service.stock() if item["posicion"] == posicion]
-        self.assertEqual({item["producto"] for item in stock}, {"Aluminio", "Magnesio", "Otro"})
+        self.assertEqual({item["producto"] for item in stock}, {"Aluminio", "Otro"})
         self.assertEqual(sum(item["cantidad"] for item in stock), 13)
         with self.assertRaisesRegex(ValueError, "1A.*[Cc]apacidad|[Cc]apacidad.*1A"):
             self.guardar(posicion=posicion, lote="L-2", cantidad=1)
 
     def test_limites_y_sugerencias_excluyen_posiciones_ocupadas_o_peligrosas(self):
         self.guardar(posicion="1A", presentacion="200 kg", cantidad=4)
-        self.guardar(posicion="1B", presentacion="125 kg", cantidad=1)
+        self.guardar(posicion="1B", producto="Magnesio", presentacion="125 kg", cantidad=1)
         self.service.actualizar_peligro_posicion("1C", True, "Peligro", None)
         with self.assertRaises(ValueError) as error:
-            self.guardar(posicion="1A", presentacion="200 kg", lote="L-2", cantidad=1)
+            self.guardar(posicion="1A", presentacion="200 kg", lote="L-2", cantidad=2)
         mensaje = str(error.exception)
         self.assertIn("1A", mensaje)
         self.assertIn("1D", mensaje)
@@ -103,14 +105,20 @@ class InventarioServiceTests(unittest.TestCase):
         self.assertNotIn("1B", mensaje)
         self.assertNotIn("1C", mensaje)
 
-    def test_no_se_mezclan_presentaciones_y_el_espacio_se_libera_con_salida(self):
-        self.guardar(cantidad=1)
-        with self.assertRaisesRegex(ValueError, "125 kg"):
-            self.guardar(presentacion="200 kg", lote="M-1", producto="Magnesio", cantidad=1)
-        self.guardar(mvto="Salida", cantidad=1)
-        self.guardar(presentacion="200 kg", lote="M-1", producto="Magnesio", cantidad=4)
-        with self.assertRaises(ValueError):
-            self.guardar(presentacion="200 kg", lote="M-2", cantidad=1)
+    def test_se_pueden_mezclar_presentaciones_del_mismo_hidroxido_hasta_cinco_canecas(self):
+        self.guardar(presentacion="125 kg", cantidad=2)
+        self.guardar(presentacion="200 kg", lote="L-2", cantidad=2)
+        self.service.crear_producto("Hidróxido de aluminio", "producto_terminado", None)
+        self.guardar(
+            producto="Hidróxido de aluminio",
+            presentacion="200 kg",
+            lote="L-3",
+            cantidad=1,
+        )
+        with self.assertRaisesRegex(ValueError, "capacidad máxima de 5 canecas"):
+            self.guardar(presentacion="125 kg", lote="L-4", cantidad=1)
+        with self.assertRaisesRegex(ValueError, "no se pueden mezclar productos"):
+            self.guardar(producto="Magnesio", lote="M-1", cantidad=1)
 
     def test_traslado_importacion_y_eliminacion_validan_capacidad(self):
         self.guardar(posicion="1A", cantidad=5)
@@ -120,7 +128,7 @@ class InventarioServiceTests(unittest.TestCase):
         resultado = self.service.importar([self.movimiento(posicion="1A", lote="L-3", cantidad=1)], None)
         self.assertEqual(resultado["rechazados"], 1)
         salida = self.guardar(mvto="Salida", cantidad=1)
-        self.guardar(producto="Magnesio", lote="M-1", cantidad=1)
+        self.guardar(lote="L-4", cantidad=1)
         with self.assertRaises(ValueError):
             self.service.eliminar(salida["id"], None)
         self.assertEqual(sum(item["cantidad"] for item in self.service.stock() if item["posicion"] == "1A"), 5)
@@ -229,7 +237,7 @@ class InventarioServiceTests(unittest.TestCase):
     def test_editar_salida_no_puede_devolver_stock_a_una_posicion_llena(self):
         self.guardar(cantidad=5)
         salida = self.guardar(mvto="Salida", cantidad=2)
-        self.guardar(producto="Magnesio", lote="M-1", cantidad=2)
+        self.guardar(lote="L-2", cantidad=2)
         with self.assertRaises(ValueError):
             self.service.guardar_movimiento({**salida, "cantidad": 1}, None)
         self.assertEqual(sum(item["cantidad"] for item in self.service.stock()), 5)

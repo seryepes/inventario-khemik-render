@@ -17,8 +17,14 @@ from .repository import InventarioRepository
 
 MAX_REGISTROS_POR_CARGA = 5000
 _CODIGO_GRILLA = re.compile(r"^(\d{1,3})([A-Z]{1,2})$")
-_CAPACIDAD_CANECAS = {"125 kg": 5, "200 kg": 4}
-_HIDROXIDOS = {"aluminio", "magnesio", "hidroxido de aluminio", "hidroxido de magnesio"}
+_CAPACIDAD_CANECAS = 5
+_PRESENTACIONES_CANECAS = {"125 kg", "200 kg"}
+_HIDROXIDOS = {
+    "aluminio": "aluminio",
+    "hidroxido de aluminio": "aluminio",
+    "magnesio": "magnesio",
+    "hidroxido de magnesio": "magnesio",
+}
 
 Clave = tuple  # (ubicacion_id, producto_id, presentacion_id, lote)
 
@@ -169,10 +175,11 @@ class InventarioService(ServicioBase):
                 if not unicodedata.combining(c)
             )
             nombre = " ".join(nombre.split())
-            if (posicion and categoria == "producto_terminado" and nombre in _HIDROXIDOS
-                    and presentacion in _CAPACIDAD_CANECAS):
+            hidroxido = _HIDROXIDOS.get(nombre)
+            if (posicion and categoria == "producto_terminado" and hidroxido
+                    and presentacion in _PRESENTACIONES_CANECAS):
                 cantidades = ocupacion.setdefault(posicion, {})
-                cantidades[presentacion] = cantidades.get(presentacion, 0) + int(saldo)
+                cantidades[hidroxido] = cantidades.get(hidroxido, 0) + int(saldo)
         return ocupacion
 
     @staticmethod
@@ -184,10 +191,10 @@ class InventarioService(ServicioBase):
         for posicion in sorted(posiciones - {SIN_UBICAR, *POSICIONES_PISO}):
             anterior = antes.get(posicion, {})
             actual = despues.get(posicion, {})
-            for presentacion, limite in _CAPACIDAD_CANECAS.items():
-                aumento = actual.get(presentacion, 0) - anterior.get(presentacion, 0)
-                otras = [nombre for nombre in _CAPACIDAD_CANECAS if nombre != presentacion and actual.get(nombre, 0)]
-                if aumento <= 0 or (actual.get(presentacion, 0) <= limite and not otras):
+            for hidroxido, cantidad_actual in actual.items():
+                aumento = cantidad_actual - anterior.get(hidroxido, 0)
+                otros = [nombre for nombre, cantidad in actual.items() if nombre != hidroxido and cantidad]
+                if aumento <= 0 or (cantidad_actual <= _CAPACIDAD_CANECAS and not otros):
                     continue
                 cantidad = cantidad_sugerida if cantidad_sugerida is not None else aumento
                 sugerencias = []
@@ -199,16 +206,24 @@ class InventarioService(ServicioBase):
                         pisos.append(ubicacion.codigo)
                         continue
                     existente = despues.get(ubicacion.codigo, {})
-                    if (cantidad <= limite - existente.get(presentacion, 0)
-                            and not any(existente.get(nombre, 0) for nombre in _CAPACIDAD_CANECAS if nombre != presentacion)):
+                    if (cantidad <= _CAPACIDAD_CANECAS - existente.get(hidroxido, 0)
+                            and not any(
+                                cantidad_existente
+                                for nombre, cantidad_existente in existente.items()
+                                if nombre != hidroxido
+                            )):
                         sugerencias.append(ubicacion.codigo)
                 disponibles = sugerencias[:8] + pisos
-                detalle = f" Ya contiene canecas de {', '.join(otras)}; no se pueden mezclar presentaciones." if otras else ""
+                detalle = (
+                    f" Ya contiene canecas de hidróxido de {', '.join(otros)}; "
+                    "no se pueden mezclar productos."
+                    if otros else ""
+                )
                 alternativas = ", ".join(disponibles) if disponibles else "ninguna"
                 etiqueta = "Posiciones disponibles (hasta 8 posiciones de estantería y pisos)"
                 raise ValueError(
                     f"La posición {posicion} no admite la operación: capacidad máxima de "
-                    f"{limite} canecas de {presentacion}.{detalle} "
+                    f"{_CAPACIDAD_CANECAS} canecas de hidróxido de {hidroxido}, combinando presentaciones.{detalle} "
                     f"{etiqueta} para {cantidad} caneca(s): {alternativas}."
                 )
 
