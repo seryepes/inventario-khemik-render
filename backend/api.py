@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from werkzeug.exceptions import HTTPException
 
 from .seguridad import error, requiere_permiso, requiere_rol, solicitud_sin_csrf
-from .service import ConflictoError, InventarioService
+from .service import ConfirmacionReingresoError, ConflictoError, InventarioService
 from .usuarios import CredencialesInvalidas, PermisoUsuarioError, UsuarioService
 
 bp = Blueprint("api", __name__, url_prefix="/api")
@@ -68,6 +68,11 @@ def proteger():
 
 
 # --- Errores ---------------------------------------------------------------
+
+@bp.errorhandler(ConfirmacionReingresoError)
+def confirmar_reingreso(exc: ConfirmacionReingresoError):
+    return jsonify({"error": str(exc), "codigo": "confirmar_reingreso"}), 409
+
 
 @bp.errorhandler(ConflictoError)
 def conflicto(exc: ConflictoError):

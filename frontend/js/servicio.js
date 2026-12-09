@@ -14,7 +14,11 @@ async function request(path, options = {}) {
         // La sesión expiró: se recarga para mostrar la pantalla de acceso.
         window.location.reload();
     }
-    if (!response.ok) throw new Error(body.error || `Error HTTP ${response.status}`);
+    if (!response.ok) {
+        const error = new Error(body.error || `Error HTTP ${response.status}`);
+        error.codigo = body.codigo;
+        throw error;
+    }
     return body;
 }
 

@@ -33,6 +33,10 @@ class ConflictoError(ValueError):
     """El recurso ya existe (se responde con HTTP 409)."""
 
 
+class ConfirmacionReingresoError(ValueError):
+    """Un ingreso requiere confirmación por una salida anterior."""
+
+
 class ServicioBase:
     def __init__(self, session_factory: sessionmaker) -> None:
         self._session_factory = session_factory
@@ -237,12 +241,15 @@ class InventarioService(ServicioBase):
             raise ValueError("La cantidad debe ser mayor que cero.")
 
     def _validar_reglas(self, repo: InventarioRepository, mov: Movimiento, producto: m.Producto,
-                        presentacion: m.Presentacion) -> None:
+                        presentacion: m.Presentacion, confirmar_reingreso: bool) -> None:
         self._validar_basico(mov)
         if mov.mvto != "Ingreso":
             return
-        if mov.lote != "-" and repo.lote_tiene_salida(mov.lote, producto.id, presentacion.id, mov.id):
-            raise ValueError(f"El lote {mov.lote} ya registró una salida y no puede volver a ingresar.")
+        if (not confirmar_reingreso and mov.lote != "-"
+                and repo.lote_tiene_salida(mov.lote, producto.id, presentacion.id, mov.id)):
+            raise ConfirmacionReingresoError(
+                f"El lote {mov.lote} de {producto.nombre} ({presentacion.nombre}) ya registró una salida."
+            )
 
     @staticmethod
     def _verificar_saldos(repo: InventarioRepository, claves: dict[Clave, str]) -> None:
@@ -266,7 +273,7 @@ class InventarioService(ServicioBase):
         )
 
     def _registrar(self, repo: InventarioRepository, mov: Movimiento, usuario_id: Optional[int],
-                   crear_presentacion_manual: bool = False) -> m.Movimiento:
+                   crear_presentacion_manual: bool = False, confirmar_reingreso: bool = False) -> m.Movimiento:
         """Crea o edita un movimiento individual aplicando todas las reglas."""
         mov.traslado_id, mov.es_traslado = None, False
         claves: dict[Clave, str] = {}
@@ -282,7 +289,7 @@ class InventarioService(ServicioBase):
         producto, presentacion, ubicacion = self._resolver(
             repo, mov, crear_presentacion_manual=crear_presentacion_manual,
         )
-        self._validar_reglas(repo, mov, producto, presentacion)
+        self._validar_reglas(repo, mov, producto, presentacion, confirmar_reingreso)
         posiciones = {mov.posicion}
         if fila is not None:
             posiciones.add(fila.ubicacion.codigo if fila.ubicacion else SIN_UBICAR)
@@ -346,6 +353,7 @@ class InventarioService(ServicioBase):
             fila = self._registrar(
                 repo, mov, usuario_id,
                 crear_presentacion_manual=bool(data.get("crearPresentacionManual")),
+                confirmar_reingreso=data.get("confirmarReingreso") is True,
             )
             repo.registrar_auditoria(usuario_id, "movimiento.editar" if mov.id else "movimiento.crear", self._describir(fila))
             return self._a_dominio(fila).to_dict()
@@ -418,6 +426,8 @@ class InventarioService(ServicioBase):
 
         El frontend envía el Excel en lotes para mostrar el progreso, por eso un lote
         donde todo falla no es un error: se devuelve el detalle de cada rechazo.
+        Si un reingreso necesita confirmación, se detiene antes de procesarlo y se
+        devuelven sus índices pendientes en el orden en que deben reintentarse.
         """
         registros = self._validar_lista(registros)
 
@@ -426,26 +436,38 @@ class InventarioService(ServicioBase):
             # Por fecha y, en la misma fecha, ingresos antes que salidas.
             return str(data.get("fecha") or ""), 0 if str(data.get("mvto") or "").lower() == "ingreso" else 1
 
-        importados, fallidos = 0, []
+        importados, fallidos, pendientes = 0, [], []
+        ordenados = sorted(enumerate(registros), key=orden)
         with self.transaccion() as repo:
-            for indice, data in sorted(enumerate(registros), key=orden):
+            for posicion, (indice, data) in enumerate(ordenados):
                 try:
                     with repo.session.begin_nested():
                         mov = Movimiento.from_dict(data)
                         mov.id = None
-                        self._registrar(repo, mov, usuario_id)
+                        self._registrar(
+                            repo, mov, usuario_id,
+                            confirmar_reingreso=data.get("confirmarReingreso") is True,
+                        )
                     importados += 1
+                except ConfirmacionReingresoError as error:
+                    pendientes = [item[0] for item in ordenados[posicion:]]
+                    confirmacion = {"indice": indice, "error": str(error)}
+                    break
                 except (ValueError, LookupError) as error:
                     fallidos.append({"indice": indice, "error": str(error)})
             if importados:
                 repo.registrar_auditoria(usuario_id, "movimientos.importar", f"{importados} importados, {len(fallidos)} rechazados")
         fallidos.sort(key=lambda fallo: fallo["indice"])
-        return {
+        resultado = {
             "importados": importados,
             "rechazados": len(fallidos),
             "fallidos": fallidos,
             "errores": [f"Registro {fallo['indice'] + 1}: {fallo['error']}" for fallo in fallidos[:20]],
         }
+        if pendientes:
+            resultado["confirmacion"] = confirmacion
+            resultado["pendientes"] = pendientes
+        return resultado
 
     def restaurar(self, registros: Any, usuario_id: Optional[int]) -> dict[str, Any]:
         """Reemplaza movimientos; los productos deben existir para conservar su categoría asignada."""

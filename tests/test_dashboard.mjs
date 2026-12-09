@@ -81,3 +81,73 @@ test('el tablero muestra los totales y conserva las posiciones ocupadas', () => 
     assert.equal(elementos.get('statTerminado').innerText, '11 un.');
     assert.equal(elementos.get('statPosiciones').innerText, '1');
 });
+
+test('el formulario solo reintenta el reingreso cuando se confirma', async () => {
+    const controlador = readFileSync(new URL('../frontend/js/controlador.js', import.meta.url), 'utf8');
+    const guardar = controlador.slice(controlador.indexOf('async function guardarRegistro(e) {'),
+        controlador.indexOf('\nfunction prepararEliminacionRegistro'));
+    for (const aceptar of [false, true]) {
+        const values = {
+            editId: '', formFecha: '2026-01-01', formMvto: 'Ingreso', formPosicion: '1A',
+            formPosicionDestino: '', formLote: 'L-1', formProducto: 'Aluminio',
+            formPresentacion: '125 kg', formCantidad: '1', formObservaciones: ''
+        };
+        const enviados = [];
+        let cerrado = false;
+        const service = {
+            catalogos: { presentaciones: [{ nombre: '125 kg', activo: true }] },
+            async guardarMovimiento(datos) {
+                enviados.push(datos);
+                if (!datos.confirmarReingreso) {
+                    throw Object.assign(new Error('El lote L-1 ya registró una salida.'), { codigo: 'confirmar_reingreso' });
+                }
+                return datos;
+            }
+        };
+        await runInNewContext(`${guardar}\nguardarRegistro({ preventDefault() {} });`, {
+            document: { getElementById: id => ({ value: values[id] }) },
+            service, confirm: () => aceptar, alert: mensaje => assert.fail(mensaje),
+            modalRegistro: { hide: () => { cerrado = true; } }, actualizarEstadoGeneral() {}
+        });
+        assert.equal(enviados.length, aceptar ? 2 : 1);
+        assert.equal(cerrado, aceptar);
+        if (aceptar) assert.equal(enviados[1].confirmarReingreso, true);
+    }
+});
+
+test('la importación confirma o rechaza el reingreso antes de continuar', async () => {
+    const controlador = readFileSync(new URL('../frontend/js/controlador.js', import.meta.url), 'utf8');
+    const importar = controlador.slice(controlador.indexOf('async function ejecutarImportacion('),
+        controlador.indexOf('\nfunction prepararModalImportacion('));
+    for (const aceptar of [false, true]) {
+        const enviados = [];
+        let final;
+        const service = {
+            async importarLote(registros) {
+                enviados.push(registros.map(r => ({ ...r })));
+                if (enviados.length === 1) {
+                    return { importados: 2, fallidos: [], pendientes: [2, 3],
+                        confirmacion: { indice: 2, error: 'El lote ya registró una salida.' } };
+                }
+                return { importados: registros.length, fallidos: [] };
+            },
+            async cargarDatos() {}
+        };
+        const filas = ['Ingreso', 'Salida', 'Ingreso', 'Salida'].map((mvto, indice) => ({
+            filaExcel: indice + 2, datos: { mvto, fecha: `2026-01-0${indice + 1}` }
+        }));
+        await runInNewContext(`${importar}\nejecutarImportacion('archivo.xlsx', filas);`, {
+            filas, service, TAMANO_LOTE: 500, importacionActual: null,
+            prepararModalImportacion() {}, modalImportacion: { show() {} },
+            actualizarModalImportacion() {}, actualizarEstadoGeneral() {},
+            finalizarImportacion: estado => { final = estado; }, confirm: () => aceptar
+        });
+        assert.equal(enviados.length, 2);
+        assert.equal(enviados[1].length, aceptar ? 2 : 1);
+        assert.equal(enviados[1][0].mvto, aceptar ? 'Ingreso' : 'Salida');
+        if (aceptar) assert.equal(enviados[1][0].confirmarReingreso, true);
+        assert.equal(final.procesados, 4);
+        assert.equal(final.cargados, aceptar ? 4 : 3);
+        assert.equal(final.fallidos.length, aceptar ? 0 : 1);
+    }
+});

@@ -72,6 +72,20 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.post("/api/movimientos", self.movimiento(), consulta).status_code, 403)
         self.assertEqual(self.client.delete("/api/movimientos", headers=CSRF).status_code, 200)
 
+    def test_reingreso_confirmado_conserva_permisos(self):
+        self.setup_admin()
+        operador = self.crear_y_entrar("operador", "operador")
+        consulta = self.crear_y_entrar("consulta", "consulta")
+        self.assertEqual(self.post("/api/movimientos", self.movimiento(), operador).status_code, 201)
+        self.assertEqual(self.post("/api/movimientos", self.movimiento(mvto="Salida"), operador).status_code, 201)
+        response = self.post("/api/movimientos", self.movimiento(), operador)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json["codigo"], "confirmar_reingreso")
+        self.assertEqual(len(operador.get("/api/movimientos").json), 2)
+        confirmado = self.movimiento(confirmarReingreso=True)
+        self.assertEqual(self.post("/api/movimientos", confirmado, consulta).status_code, 403)
+        self.assertEqual(self.post("/api/movimientos", confirmado, operador).status_code, 201)
+
     def test_coordinador_tiene_acceso_amplio_pero_no_puede_borrar_todo(self):
         self.setup_admin()
         coordinador = self.crear_y_entrar("coordinador", "coordinador")

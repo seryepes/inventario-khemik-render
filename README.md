@@ -56,7 +56,8 @@ Reglas que aplica el sistema:
 - Las tarjetas de hidróxidos, vacunas y productos terminados muestran existencias actuales, independientemente de los filtros del historial. Los hidróxidos reconocen los nombres «Aluminio» y «Magnesio» o sus nombres completos; vacunas reconoce «Vacuna» y «Vacunas». El total de cada hidróxido incluye todas las presentaciones, aunque no se muestra el desglose «Otra».
 - El administrador puede editar nombre y categoría de los productos. Al borrar un producto se desactiva para nuevos movimientos, conservando el historial y permitiendo reactivarlo.
 - Ningún lote puede quedar con saldo negativo, ni al registrar una salida ni al editar o eliminar un movimiento.
-- Un lote que salió de la bodega no puede volver a ingresar (los traslados internos no cuentan como salida).
+- Al reingresar un lote que ya registró una salida para el mismo producto y presentación, se solicita confirmación, incluso si conserva existencias. Los traslados internos no cuentan como salida y el lote `-` está exceptuado. La confirmación también se solicita al importar Excel y no modifica los permisos existentes.
+- En la API, un ingreso sin confirmar responde HTTP 409 con `codigo: "confirmar_reingreso"`; se puede reintentar el mismo movimiento con `confirmarReingreso: true`. En Excel, la importación se pausa ante un reingreso y devuelve `confirmacion` y `pendientes` (índices en orden de procesamiento): el cliente debe confirmar o rechazar la primera fila pendiente y enviar las restantes para continuar.
 - Los lotes ingresan en cuarentena y pasan automáticamente a aprobado al cumplir 10 días; administradores y operadores pueden establecer manualmente cualquiera de los dos estados mientras el lote tenga existencias.
 - Un traslado son dos movimientos enlazados: no se editan, se eliminan juntos.
 - Producto, presentación y posición deben existir en el catálogo. Las posiciones se normalizan: `c12`, `C12` y `12-c` se guardan como `12C`.

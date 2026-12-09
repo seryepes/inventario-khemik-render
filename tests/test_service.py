@@ -253,11 +253,65 @@ class InventarioServiceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Stock insuficiente"):
             self.service.eliminar(ingreso["id"], None)
 
-    def test_lote_que_salio_no_vuelve_a_ingresar(self):
-        self.guardar(cantidad=1)
+    def test_reingreso_requiere_confirmacion_tras_salida_parcial_o_total(self):
+        self.guardar(cantidad=2)
         self.guardar(mvto="Salida", cantidad=1)
         with self.assertRaisesRegex(ValueError, "ya registró una salida"):
             self.guardar(posicion="3C", cantidad=1)
+        with self.assertRaisesRegex(ValueError, "ya registró una salida"):
+            self.guardar(posicion="3C", cantidad=1, confirmarReingreso="true")
+        self.guardar(mvto="Salida", cantidad=1)
+        self.assertEqual(self.service.stock(), [])
+        self.guardar(posicion="3C", cantidad=1, confirmarReingreso=True)
+        self.assertEqual(self.service.stock()[0]["cantidad"], 1)
+
+    def test_confirmacion_no_omite_otras_reglas(self):
+        self.guardar(cantidad=1)
+        self.guardar(mvto="Salida", cantidad=1)
+        self.guardar(lote="L-2", cantidad=5)
+        with self.assertRaisesRegex(ValueError, "capacidad"):
+            self.guardar(cantidad=1, confirmarReingreso=True)
+        self.assertEqual(sum(fila["cantidad"] for fila in self.service.stock()), 5)
+
+    def test_reingreso_solo_exige_confirmacion_para_mismo_producto_y_presentacion(self):
+        self.guardar(cantidad=1)
+        self.guardar(mvto="Salida", cantidad=1)
+        self.guardar(presentacion="200 kg", cantidad=1)
+        self.guardar(posicion="2A", producto="Magnesio", cantidad=1)
+        self.guardar(posicion="3A", lote="-", cantidad=1)
+        self.guardar(posicion="3A", lote="-", mvto="Salida", cantidad=1)
+        self.guardar(posicion="3A", lote="-", cantidad=1)
+
+    def test_importacion_se_pausa_y_continua_en_orden_al_confirmar(self):
+        registros = [
+            self.movimiento(cantidad=1, fecha="2026-01-01"),
+            self.movimiento(mvto="Salida", cantidad=1, fecha="2026-01-02"),
+            self.movimiento(cantidad=1, fecha="2026-01-03"),
+            self.movimiento(mvto="Salida", cantidad=1, fecha="2026-01-04"),
+        ]
+        resultado = self.service.importar(registros, None)
+        self.assertEqual(resultado["importados"], 2)
+        self.assertEqual(resultado["pendientes"], [2, 3])
+        self.assertEqual(resultado["confirmacion"]["indice"], 2)
+        self.assertEqual(self.service.stock(), [])
+        restantes = [{**registros[2], "confirmarReingreso": True}, registros[3]]
+        resultado = self.service.importar(restantes, None)
+        self.assertEqual((resultado["importados"], resultado["rechazados"]), (2, 0))
+        self.assertNotIn("confirmacion", resultado)
+        self.assertEqual(self.service.stock(), [])
+
+    def test_importacion_devuelve_indices_pendientes_en_orden_de_fecha(self):
+        self.guardar(cantidad=1)
+        self.guardar(mvto="Salida", cantidad=1)
+        registros = [
+            self.movimiento(mvto="Salida", fecha="2026-01-03", cantidad=1),
+            self.movimiento(fecha="2026-01-02", cantidad=1),
+            self.movimiento(fecha="2026-01-01", lote="L-2", cantidad=1),
+        ]
+        resultado = self.service.importar(registros, None)
+        self.assertEqual(resultado["importados"], 1)
+        self.assertEqual(resultado["confirmacion"]["indice"], 1)
+        self.assertEqual(resultado["pendientes"], [1, 0])
 
     def test_traslado_mueve_stock_y_elimina_en_conjunto(self):
         self.guardar(cantidad=2)

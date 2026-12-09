@@ -1,4 +1,4 @@
-import { InventarioService } from './servicio.js?v=10';
+import { InventarioService } from './servicio.js?v=11';
 
 const service = new InventarioService();
 const TOTAL_POSICIONES = 266;
@@ -985,7 +985,13 @@ async function guardarRegistro(e) {
             }
             resultado = await service.guardarTraslado(datos);
         } else {
-            resultado = await service.guardarMovimiento(datos);
+            try {
+                resultado = await service.guardarMovimiento(datos);
+            } catch (error) {
+                if (error.codigo !== 'confirmar_reingreso') throw error;
+                if (!confirm(`⚠️ ${error.message}\n\n¿Está seguro de que desea ingresarlo nuevamente?`)) return;
+                resultado = await service.guardarMovimiento({ ...datos, confirmarReingreso: true });
+            }
         }
         if (datos.crearPresentacionManual) {
             const nombre = Array.isArray(resultado) ? resultado[0]?.presentacion : resultado?.presentacion;
@@ -1138,18 +1144,33 @@ async function ejecutarImportacion(nombreArchivo, filas) {
 
     let error = null;
     for (let inicio = 0; inicio < filas.length && !estado.detener; inicio += TAMANO_LOTE) {
-        const lote = filas.slice(inicio, inicio + TAMANO_LOTE);
+        let lote = filas.slice(inicio, inicio + TAMANO_LOTE);
         try {
-            const resultado = await service.importarLote(lote.map(f => f.datos));
-            estado.cargados += resultado.importados;
-            resultado.fallidos.forEach(f => estado.fallidos.push({ ...lote[f.indice], error: f.error }));
+            while (lote.length && !estado.detener) {
+                const resultado = await service.importarLote(lote.map(f => f.datos));
+                estado.cargados += resultado.importados;
+                resultado.fallidos.forEach(f => estado.fallidos.push({ ...lote[f.indice], error: f.error }));
+                const pendientes = (resultado.pendientes || []).map(indice => lote[indice]);
+                estado.procesados += lote.length - pendientes.length;
+                lote = pendientes;
+                actualizarModalImportacion(estado);
+                if (resultado.confirmacion) {
+                    const fila = lote[0];
+                    if (confirm(`⚠️ Fila ${fila.filaExcel}: ${resultado.confirmacion.error}\n\n¿Está seguro de que desea ingresarlo nuevamente?`)) {
+                        fila.datos = { ...fila.datos, confirmarReingreso: true };
+                    } else {
+                        estado.fallidos.push({ ...fila, error: 'Reingreso no confirmado.' });
+                        estado.procesados += 1;
+                        lote.shift();
+                        actualizarModalImportacion(estado);
+                    }
+                }
+            }
         } catch (err) {
             // Si un lote no responde se detiene todo: las filas restantes quedan como "no cargadas".
             error = err.message;
             break;
         }
-        estado.procesados += lote.length;
-        actualizarModalImportacion(estado);
     }
 
     try {
